@@ -1,18 +1,14 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import './App.css'
 import { calculateFielderZones, FIELD_PRESET_POSITIONS, SCREEN_GEOMETRY, DEFAULT_BOUNDARY_RADIUS, constrainToField, fieldToScreen, screenToField, type FielderWithZone } from './fieldZones'
-import { getBoundaryDistanceAtAngle, type SimulationResult } from './gameEngine'
+import { calculateTrajectory, getBoundaryDistanceAtAngle, simulateDelivery, type SimulationResult } from './gameEngine'
 import {
   applyDelivery, ballClass, cloneSession, createEmptySession, formatOvers, lastBallLabel,
   lastBallOf, migrateSession, overSymbol,
   type BallResult, type BattingHand, type Difficulty, type Profile, type Session,
 } from './scoring'
 import { loadSettings, saveSettings, type FielderPosition } from './settings'
-import { useServerSimulation } from './hooks/useServerSimulation'
-import { ServerConfig } from './components/ServerConfig'
-import { RecordingModal } from './components/RecordingModal'
-import { DataGatheringModal } from './components/DataGatheringModal'
-import { RadarVisualizer } from './components/RadarVisualizer'
+import { CameraPanel } from './components/CameraPanel'
 
 // Scoring rules, session/profile types and the persisted settings live in
 // src/scoring.ts and src/settings.ts (pure, unit-tested). This file owns the
@@ -33,6 +29,17 @@ type LastBallResult = null | BallResult
 // Two shots in the same millisecond used to share an id (a duplicate React key)
 let shotCounter = 0
 const newShotId = (): string => `${Date.now()}-${++shotCounter}`
+
+const describeOutcome = (r: SimulationResult): string => {
+  const by = r.fielder_involved ? ` ${r.outcome === 'caught' ? 'at' : 'to'} ${r.fielder_involved}` : ''
+  if (r.outcome === 'caught') return `Caught${by}`
+  if (r.outcome === '6') return 'Six!'
+  if (r.is_boundary) return 'Four!'
+  const runs = r.runs === 0 ? 'No run' : r.runs === 1 ? 'One run' : `${r.runs} runs`
+  if (r.outcome === 'dropped') return `Dropped${by}. ${runs}`
+  if (r.outcome === 'misfield') return `Misfield${by}. ${runs}`
+  return `${runs}${by}`
+}
 
 const createDefaultProfiles = (): Profile[] => [
   {
@@ -133,12 +140,7 @@ function App() {
   const [wagonWheelShots, setWagonWheelShots] = useState<ShotLine[]>([])
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
 
-  // Server connection state
-  const [showServerConfig, setShowServerConfig] = useState(false)
-  const [showRecordingModal, setShowRecordingModal] = useState(false)
-  const [showDataGathering, setShowDataGathering] = useState(false)
-  const [showRadarViz, setShowRadarViz] = useState(false)
-  const { isConnected, connectionState, simulateAsync, sendMessage, statusMessage, error: connectionError, reconnect, mixedContentBlocked } = useServerSimulation()
+  const [showCamera, setShowCamera] = useState(false)
 
   // Shot simulator state
   const [simAngle, setSimAngle] = useState('30')
@@ -165,14 +167,12 @@ function App() {
   const catchResetTimeout = useRef<number | null>(null)
   const fieldingResetTimeout = useRef<number | null>(null)
 
-  // Always-current mirrors of state that async flows (simulateShot awaits the
-  // server) must read at CALL time rather than from a stale render closure
+  // Always-current mirrors of state: a camera shot and a tap can land in the
+  // same render, and each must see the other's result
   const profilesRef = useRef(profiles)
   profilesRef.current = profiles
   const wagonWheelRef = useRef(wagonWheelShots)
   wagonWheelRef.current = wagonWheelShots
-  const activeProfileIdRef = useRef(activeProfileId)
-  activeProfileIdRef.current = activeProfileId
 
   const activeProfile = profiles.find(p => p.id === activeProfileId) || profiles[0]
   const currentSession = activeProfile.currentSession
@@ -298,8 +298,9 @@ function App() {
     }
   }
 
-  // Simulate a shot using the game engine (server when connected, local when offline)
-  const simulateShot = async () => {
+  // Play one shot through the fielding engine and score it. Used by the
+  // simulator form and by the camera. Returns the outcome in words.
+  const playShot = (speed: number, angle: number, elevation: number): string => {
     setSimError(null)
     // Clear any pending reset timeouts
     if (catchResetTimeout.current) {
@@ -315,15 +316,9 @@ function App() {
     setFieldingDisplayPosition(null)
 
     try {
-      // Parse inputs, default to 0 if empty/invalid
-      const speed = parseFloat(simSpeed) || 0
-      const angle = parseFloat(simAngle) || 0
-      const elevation = parseFloat(simElevation) || 0
-
-      // Validate - need at least some speed to simulate
-      if (speed <= 0) {
+      if (!(speed > 0)) {
         setSimError('Speed must be greater than 0')
-        return
+        return ''
       }
 
       // Convert current fielder positions to game engine format (screen % ->
@@ -354,27 +349,21 @@ function App() {
         }
       })
 
-      // Run simulation (uses server if connected, local if offline)
-      const fullResult = await simulateAsync(
-        speed,
-        angle,
-        elevation,
-        fieldConfig,
-        DEFAULT_BOUNDARY_RADIUS,  // matches the visual field radius
-        difficulty
-      )
+      const trajectory = calculateTrajectory(speed, angle, elevation)
+      const fullResult: SimulationResult = {
+        ...simulateDelivery(
+          speed, angle, elevation,
+          trajectory.landing_x, trajectory.landing_y,
+          trajectory.projected_distance, trajectory.max_height,
+          fieldConfig,
+          DEFAULT_BOUNDARY_RADIUS,  // matches the visual field radius
+          difficulty,
+        ),
+        trajectory,
+      }
 
       setSimResult(fullResult)
       const result = fullResult
-      const trajectory = fullResult.trajectory!
-
-      // The batter can be switched while the await above is in flight. The runs
-      // still belong to this closure's profile (addRuns applies them correctly),
-      // but the wagon wheel is shared display state describing whoever is on
-      // strike NOW — appending here would draw the previous batter's shot on the
-      // new batter's wheel, and leave an undo entry that restores the wrong
-      // innings. See T1.1b.
-      const stillOnStrike = activeProfileIdRef.current === activeProfileId
 
       // Debug: comprehensive shot analysis (dev only - this is a large
       // JSON blob per shot and production phones don't need it)
@@ -462,9 +451,7 @@ function App() {
                    : result.outcome as BallResult,
         distance: displayDistance,
       }
-      if (stillOnStrike) {
-        setWagonWheelShots(prev => [...prev, shotLine])
-      }
+      setWagonWheelShots(prev => [...prev, shotLine])
 
       // If caught, show fielder at catch position
       if (result.outcome === 'caught' && result.fielder_involved) {
@@ -512,35 +499,21 @@ function App() {
       } else {
         addRuns(0, false, true, false, false, true)  // Wicket
       }
-
+      return describeOutcome(result)
     } catch (err) {
       setSimError('Simulation error: ' + (err as Error).message)
+      return 'Could not score that shot'
     }
   }
 
   const addRuns = (runs: number, isBoundary: boolean = false, isWicket: boolean = false, isWide: boolean = false, isNoBall: boolean = false, skipWagonWheel: boolean = false) => {
-    // Save current state for undo. Read the session through the ref, not the
-    // render closure: simulateShot awaits the server before calling addRuns,
-    // and a manual tap during that wait would otherwise be silently discarded
-    // by a later undo (the closure's snapshot predates the tap).
-    // simulateShot awaits the server before calling us, so the batter may have
-    // changed in the meantime. The runs below still belong to THIS closure's
-    // profile and are applied correctly — but the undo stack, wagon wheel and
-    // last-ball panel are shared per-innings display state that now describes a
-    // different batter. Writing to them would paste this ball onto whoever is on
-    // strike now: an undo would then restore the previous batter's whole innings
-    // over the new one. Score the ball, skip the display state.
-    const stillOnStrike = activeProfileIdRef.current === activeProfileId
-
     const liveProfile = profilesRef.current.find(p => p.id === activeProfileId)
     const liveSession = liveProfile ? liveProfile.currentSession : currentSession
-    if (stillOnStrike) {
-      setSessionHistory(prev => [...prev, {
-        session: cloneSession(liveSession),
-        wagonWheelLength: wagonWheelRef.current.length,
-        profileId: activeProfileId,
-      }])
-    }
+    setSessionHistory(prev => [...prev, {
+      session: cloneSession(liveSession),
+      wagonWheelLength: wagonWheelRef.current.length,
+      profileId: activeProfileId,
+    }])
 
     // The scoring rules live in scoring.ts (pure, tested). Apply them to the
     // profile's CURRENT session inside the state updater so two rapid taps
@@ -552,15 +525,13 @@ function App() {
       return { ...profile, currentSession: applyDelivery(profile.currentSession, input).session }
     }))
 
-    if (stillOnStrike) {
-      setLastBall(ballResult)
-      setIsFlashing(true)
-      setTimeout(() => setIsFlashing(false), 500)
-    }
+    setLastBall(ballResult)
+    setIsFlashing(true)
+    setTimeout(() => setIsFlashing(false), 500)
 
     // Add shot to wagon wheel (for manual input - generates random position)
-    // Skip if called from simulateShot which adds its own precise trajectory
-    if (!skipWagonWheel && stillOnStrike) {
+    // Skip if called from playShot which adds its own precise trajectory
+    if (!skipWagonWheel) {
       const shotLine = generateShotLine(ballResult)
       if (shotLine) {
         setWagonWheelShots(prev => [...prev, shotLine])
@@ -574,10 +545,9 @@ function App() {
     const entry = sessionHistory[sessionHistory.length - 1]
 
     // Belt and braces: a snapshot only ever belongs to the batter who faced that
-    // ball. Applying one to a different profile is exactly what T1.1/T1.1b did —
-    // it restores a whole foreign innings over the current one. The reset effect
-    // and the addRuns guard should each already prevent a foreign entry reaching
-    // the stack; if one ever does, discard it rather than apply it.
+    // ball. Applying one to a different profile
+    // restores a whole foreign innings over the current one. The reset effect
+    // should already prevent a foreign entry reaching the stack; if one ever does, discard it rather than apply it.
     if (entry.profileId !== activeProfileId) {
       setSessionHistory(prev => prev.slice(0, -1))
       return
@@ -709,21 +679,6 @@ function App() {
 
   return (
     <div className="app">
-      {/* An https:// page can never open the Pi's ws:// socket - the browser
-          forbids it. Retrying cannot help, so say so up front instead of
-          showing a bare "Offline" and hiding the reason in the settings
-          modal. This is the copy of the app served from Vercel; the one that
-          works at the nets is served by the Pi itself. */}
-      {mixedContentBlocked && (
-        <div className="mixed-content-banner">
-          <strong>Simulator only.</strong> This page is served over https, so it cannot
-          reach the CricketRadar server (browsers block ws:// from https://).
-          Recording and radar need the app served <em>by the Pi</em>:
-          {' '}<code>http://cricketradar.local:5173</code> — or its IP, or
-          {' '}<code>http://10.42.0.1:5173</code> on the CricketRadar hotspot.
-        </div>
-      )}
-
       {/* Header */}
       <header className="header">
         <div className="header-brand">
@@ -731,34 +686,8 @@ function App() {
           <h1 className="header-title">VGA Cricket 26</h1>
         </div>
         <div className="header-controls">
-          <button
-            className="server-status-btn"
-            onClick={() => setShowServerConfig(true)}
-            title={isConnected ? 'Connected to Pi' : 'Not connected - click to configure'}
-          >
-            <span className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`} />
-            <span className="status-text">{isConnected ? 'Pi' : 'Offline'}</span>
-          </button>
-          <button
-            className="radar-view-btn"
-            onClick={() => setShowRadarViz(true)}
-            title="View radar data"
-          >
-            Radar
-          </button>
-          <button
-            className="record-radar-btn"
-            onClick={() => setShowRecordingModal(true)}
-            title="Record radar data for testing"
-          >
-            Rec
-          </button>
-          <button
-            className="record-radar-btn"
-            onClick={() => setShowDataGathering(true)}
-            title="Gather labelled shot data for tuning"
-          >
-            Data
+          <button className="camera-btn" onClick={() => setShowCamera(true)}>
+            📷 Camera
           </button>
           <div className="overs-display">
             <span className="overs-label">Overs</span>
@@ -1189,7 +1118,7 @@ function App() {
                   </div>
                   <button
                     className="sim-button"
-                    onClick={simulateShot}
+                    onClick={() => playShot(parseFloat(simSpeed) || 0, parseFloat(simAngle) || 0, parseFloat(simElevation) || 0)}
                   >
                     Simulate Shot
                   </button>
@@ -1283,42 +1212,17 @@ function App() {
         </>
       )}
 
-      {/* Server Config Modal */}
-      {showServerConfig && (
-        <ServerConfig
-          isConnected={isConnected}
-          connectionState={connectionState}
-          statusMessage={statusMessage}
-          error={connectionError}
-          onReconnect={reconnect}
-          onClose={() => setShowServerConfig(false)}
-        />
-      )}
-
-      {/* Recording Modal */}
-      {showRecordingModal && (
-        <RecordingModal
-          isConnected={isConnected}
-          onClose={() => setShowRecordingModal(false)}
-          sendMessage={sendMessage}
-        />
-      )}
-
-      {/* Data Gathering Modal */}
-      {showDataGathering && (
-        <DataGatheringModal
-          isConnected={isConnected}
-          onClose={() => setShowDataGathering(false)}
-          sendMessage={sendMessage}
-        />
-      )}
-
-      {/* Radar Visualizer */}
-      {showRadarViz && (
-        <RadarVisualizer
-          isConnected={isConnected}
-          onClose={() => setShowRadarViz(false)}
-          sendMessage={sendMessage}
+      {showCamera && (
+        <CameraPanel
+          score={`${currentSession.runs}-${currentSession.wickets} (${currentOverNumber - 1}.${legalBallsInOver})`}
+          canUndo={sessionHistory.length > 0}
+          onShot={playShot}
+          onDot={() => addRuns(0)}
+          onWide={() => addRuns(0, false, false, true)}
+          onNoBall={() => addRuns(0, false, false, false, true)}
+          onOut={() => addRuns(0, false, true)}
+          onUndo={undoLastBall}
+          onClose={() => setShowCamera(false)}
         />
       )}
 

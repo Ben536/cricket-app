@@ -1,52 +1,54 @@
-# Cricket App - Claude Code Instructions
+# CricketCam - Claude Code Instructions
 
-## Start here
+A phone-only PWA: the camera tracks the ball off the bat, the fielding engine
+decides what would have happened, the scoreboard scores it. No server.
+The earlier radar + Raspberry Pi version is on `master` before this rebuild.
 
-**Reviewing or refactoring this codebase?** Read `vault/Review Playbook.md`
-first - it is the method three full reviews have converged on. Then
-`vault/architecture/Codebase Map.md` (what everything is, the invariants,
-the traps) and the generated `vault/architecture/Codebase Inventory.md`.
-The latest findings are in `vault/plans/2026-09 Review — Findings & Plan.md`.
+## Commands
 
-**Toolchain** (this Mac has no Homebrew; `gh`, `node`, `uv` live in `~/.local`):
 ```bash
-uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
 npm ci
-npm run check          # EVERY gate: pytest, drift, tsc, eslint, vitest, build, parity, shellcheck
-python3 tools/codebase_map.py --write   # refresh the inventory after structural changes
+npm run check                        # types, lint, tests, build
+npm run accuracy                     # geometry error by phone position (Monte Carlo)
+npx tsx tools/pipeline.ts behind-batter 500 60   # rendered video -> shots, truth vs measured
 ```
-Do not start changing code until `npm run check` is green. Commit in logical
-units with the gates green at each commit. The Pi runs its system python3
-(3.9 on bullseye, 3.11 on bookworm) - CI tests both; keep code 3.9-compatible
-(`from __future__ import annotations`, no `match`).
 
-## Deployment
+No Homebrew on this Mac; `gh`, `node`, `uv` live in `~/.local`.
 
-The field UI is served **by the Pi** (`cricket-ui.service`, `http://<pi>:5173`),
-not by Vercel. A Vercel copy exists for convenience but, being https, can
-never open the Pi's `ws://` socket - it is a demo, not the product.
+## How a shot is measured (`src/vision/`)
 
-To ship a change to the device: `./scripts/deploy_to_pi.sh [pi-address]`. It
-builds `dist/`, rsyncs code + dist, checks Python deps, installs the systemd
-units, backs up and migrates the DB, restarts the server and verifies it.
-Pushing to `master` runs CI (and updates the Vercel demo).
+1. `camera.ts` - the user taps stumps and creases; solves phone position, aim and focal length.
+2. `session.ts` -> `worker.ts` - frames go to a worker, max 1280px on the long side.
+3. `detect.ts` - three-frame difference finds small movers; size, shape and colour-change direction reject bats and limbs.
+4. `track.ts` - joins blobs into paths; cuts paths at sharp corners (bat, bounce).
+5. `flight.ts` - fits 3D position + velocity under gravity and drag to the pixels.
+6. `shot.ts` - picks the path leaving the batter, checks it is not the delivery, sets confidence.
 
-## Project Structure
+`components/CameraPanel.tsx` is the screen; `App.tsx` `playShot` runs the engine and scores.
+Confident shots score themselves; doubtful ones ask. Clips never score.
 
-- `src/App.tsx` - React UI (state, undo stack, wagon wheel, field editor)
-- `src/scoring.ts` - the scoring rules, pure and tested (extras, overs, wickets)
-- `src/settings.ts` - persisted session settings (field, hand, difficulty)
-- `src/gameEngine.ts` - TypeScript game engine (runs in browser)
-- `src/hooks/useServerSimulation.ts` - connection lifecycle + simulate with local fallback
-- `src/api/config.ts` - server discovery (same-origin host first)
-- `src/fieldZones.ts` - screen<->field conversion, zone names, presets
-- `engine/game_engine.py` - Python game engine (the Pi's copy; same results)
-- `engine/engine_params.json` - the ONLY place a constant is tuned
-- `server/` - WebSocket server, router (validation), handlers
-- `radar/` - TLV parser, single-owner reader, recorder, detector, geometry, profile
-- `scripts/` - deploy, systemd units, health monitor, static server, check_all
-- `tools/parity/` - 3,320-shot cross-engine golden suite (CI-gated)
-- `tools/codebase_map.py` - mechanical inventory + drift check (CI-gated)
+**Traps**
+- The camera needs https (or localhost). A plain `http://<ip>` page cannot open it.
+- `src/vision` uses a right-handed frame with +x = batter's RIGHT facing the
+  bowler; the field frame below has +X the other way. The engine angle is
+  `atan2(x, y)` in the vision frame and needs no left-hander flip.
+- From behind the stumps an arriving ball overlaps the batter in the picture,
+  so "starts near the batter" does not mean "was hit". See `looksLikeDelivery`.
+- Speed is distance over time: use frame capture times, never callback times.
+- Tests use RENDERED video. Real footage has not been validated yet; when it
+  is, add failing clips' scenes to `src/vision/__tests__`.
+
+## Other source files
+
+- `scoring.ts` - scoring rules, pure and tested
+- `settings.ts`, `vision/store.ts` - persisted settings, validated on load
+- `gameEngine.ts` + `engine_params.json` - the fielding simulation. Change it
+  only for deliberate fixes or improvements: `__tests__/golden.test.ts` replays
+  3,320 shots and fails if any result moves.
+- `fieldZones.ts` - screen <-> field conversion, zone names, presets
+- `public/sw.js` + `vite.config.ts` - offline cache of every bundle
+
+Vercel deploys `master` to production and other branches as previews.
 
 ## Coordinate System
 
@@ -67,21 +69,9 @@ Pushing to `master` runs CI (and updates the Vercel demo).
 
 ## All Configurable Parameters
 
-> **Tuning happens in `engine/engine_params.json`** — the single source of
-> truth loaded by BOTH engines (`engine/game_engine.py` and
-> `src/gameEngine.ts`). Never change a constant in engine source code; that is
-> how the engines forked historically (`tools/codebase_map.py --check` fails
-> if a param is read by only one engine). After any engine change, run the
-> golden parity suite (`tools/parity/`, see its README) — 3,320 canonical
-> shots over nine fields must produce identical results in both engines.
-> The engine's input limits are exported as `ENGINE_LIMITS` (TS) and
-> `MAX_EXIT_SPEED` etc. (Python): speed 0-200 km/h, elevation 0-90°, angle
-> normalised to -180..180; non-finite inputs become 0 in both.
->
-> **Randomness is seeded**: both engines use the same mulberry32 PRNG. Each
-> shot carries a `seed` (echoed in the result); the same seed reproduces the
-> same outcome in either engine, which is how the client's local fallback
-> stays consistent with the server and how any shot can be replayed.
+> **Tuning happens in `src/engine_params.json`**, never in engine source.
+> Input limits are exported as `ENGINE_LIMITS`. Randomness is seeded: the same
+> inputs and seed give the same outcome.
 
 ### Catching
 | Parameter | Current | Description |
@@ -340,7 +330,7 @@ actual = offset*cos(θ) + sqrt(R² − offset²·sin²(θ))
 - Square (±90°): ~69.4m
 - Behind the keeper (180°): ~61.2m
 
-Both engines apply this everywhere a boundary matters (six check, four check,
+The engine applies this everywhere a boundary matters (six check, four check,
 fielder intercept limit); results carry the resolved `boundary_distance`.
 
 - **Six**: Ball clears the (angle-adjusted) boundary while aerial (height > 0.5m at boundary)

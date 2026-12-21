@@ -11,8 +11,8 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "check": "bash scripts/check_all.sh",
-    "check:fast": "bash scripts/check_all.sh --fast"
+    "check": "tsc -b && tsc -p tsconfig.test.json && eslint . && vitest run && vite build",
+    "accuracy": "tsx tools/accuracy.ts"
   },
   "dependencies": {
     "react": "^18.2.0",

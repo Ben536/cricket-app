@@ -4,15 +4,12 @@
  * Determines the outcome of cricket shots based on ball trajectory
  * and field configuration. Runs entirely in the browser.
  *
- * PARITY: this engine and engine/game_engine.py must produce IDENTICAL
- * results for identical inputs + seed - the app uses the Python engine when
- * connected to the Pi and this one when offline, so any divergence means the
- * same shot scores differently depending on WiFi. All tunable constants come
- * from the shared engine/engine_params.json, randomness comes from the shared
- * mulberry32 PRNG, and tools/parity/ holds the golden cross-engine tests.
+ * All constants come from engine_params.json and randomness from the seeded
+ * mulberry32 PRNG. Comments mentioning "PY parity" refer to the Python twin the
+ * radar version ran on a Raspberry Pi; it is gone, the behaviour is kept.
  */
 
-import PARAMS from '../engine/engine_params.json'
+import PARAMS from './engine_params.json'
 
 // Types
 export interface FielderConfig {
@@ -47,8 +44,8 @@ type Difficulty = 'easy' | 'medium' | 'hard'
 type Rand = () => number
 
 /**
- * mulberry32 - shared PRNG, identical to engine/prng.py. A shot simulated
- * with the same seed produces the same outcome in BOTH engines.
+ * mulberry32 - seeded PRNG: a shot simulated with the same seed produces the
+ * same outcome, so any shot can be replayed.
  */
 export function mulberry32(seed: number): Rand {
   let a = seed >>> 0
@@ -61,9 +58,7 @@ export function mulberry32(seed: number): Rand {
   }
 }
 
-// ALL tunable constants come from the shared params file (engine/
-// engine_params.json) - the Python engine loads the same file, so a constant
-// can never fork between the engines again.
+// ALL tunable constants come from engine_params.json; never add one here.
 const GROUND_FIELDING_PROBS = PARAMS.ground_fielding as Record<
   Difficulty, { stopped: number; misfield_no_extra: number; misfield_extra: number }
 >
@@ -113,9 +108,8 @@ export function normalizeAngle(angle: number): number {
   return ((((angle + 180) % 360) + 360) % 360) - 180
 }
 
-/** The engine's own input limits - the same numbers the Python engine clamps
- * to and that CLAUDE.md documents. Exported so the UI and the server can
- * validate against the engine's truth instead of restating it. */
+/** The engine's own input limits - documented in CLAUDE.md. Exported so
+ * callers validate against the engine's truth instead of restating it. */
 export const ENGINE_LIMITS = {
   speedKmh: { min: 0, max: 200 },
   elevationDeg: { min: 0, max: 90 },
@@ -203,10 +197,10 @@ export function calculateTrajectory(
   vAngle: number
 ): TrajectoryData {
   // Sanitize inputs: clamp ranges, NORMALIZE the angle (a wraparound angle
-  // from radar noise must not clamp to the wrong side of the field). NaN/Inf
+  // from a noisy measurement must not clamp to the wrong side of the field). NaN/Inf
   // become 0 first - Math.min/Math.max propagate NaN, so without this a
   // non-finite speed sailed through the clamp and every trajectory field was
-  // NaN. The Python twin applies the identical sanitisation.
+  // NaN.
   const finite = (v: number) => (Number.isFinite(v) ? v : 0)
   const clampedSpeed = Math.max(ENGINE_LIMITS.speedKmh.min, Math.min(ENGINE_LIMITS.speedKmh.max, finite(speedKmh)))
   const clampedHAngle = normalizeAngle(finite(hAngle))

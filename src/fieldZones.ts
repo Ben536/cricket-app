@@ -24,7 +24,7 @@
  * - Therefore batter is at (50%, 43.7%)
  */
 
-import PARAMS from '../engine/engine_params.json'
+import PARAMS from './engine_params.json'
 
 // ============================================
 // VISUAL UI CONSTANTS (aligned to CSS)
