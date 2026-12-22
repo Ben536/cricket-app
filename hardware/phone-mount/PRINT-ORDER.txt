@@ -1,0 +1,15 @@
+Net phone mount - print order
+
+Quantity: 1 of each part. Units: millimetres.
+STEP and STL are the same parts; use whichever you prefer.
+
+  1-frame    204 x 204 x 27 mm
+  2-cradle    81 x 141 x 34 mm
+  3-jaw       81 x 43 x 27 mm
+
+Material: PETG or ASA (outdoor use), or nylon (SLS/MJF). Not PLA.
+FDM settings: 0.2 mm layers, 4 walls, 40% infill, supports on.
+Orientation: frame flat on its back, hooks up. Cradle and jaw on their sides,
+so the layers run along the grips.
+Fit: M5 bolts pass through the holes, and the jaw must slide freely in the
+cradle's slot. Please clear all support material from the slot and hooks.

@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Net phone mount viewer</title>
+<meta name="claude:search" content="Interactive 3D model of a printed bracket that hangs a phone on cricket netting. Drag to turn it, tilt it, pull the three parts apart, change phone size, and see what the phone's camera sees down the pitch. A full-screen 3D scene of net and grass with a control panel; a CAD or product viewer.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light;--ink:#14231a;--panel:#fff;--line:#d5dcd6;--red:#a81e2b}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#c4dbe8;color:var(--ink);font:500 16px/1.4 Barlow,system-ui,sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 310px;overflow:hidden}
+#view{position:relative;height:100%;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+h1{font-size:26px;line-height:1.05;font-weight:600;margin:0 0 4px}
+aside{background:var(--panel);padding:20px 18px;overflow-y:auto;height:100%}
+p{margin:0;font-weight:400}
+label{display:block;margin-top:14px}
+label span{float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:28px;margin:0;accent-color:var(--red);display:block}
+select{width:100%;min-height:44px;font:inherit;margin-top:4px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+.checks{display:flex;gap:20px;margin-top:10px}
+.checks label{margin:0;min-height:44px;display:flex;align-items:center;gap:8px}
+.checks input{width:20px;height:20px;accent-color:var(--red)}
+#views{position:absolute;left:14px;bottom:14px;right:14px;display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;min-height:44px;padding:0 14px;border:0;border-radius:6px;background:#fff;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--red);color:#fff}
+:focus-visible{outline:3px solid #14231a;outline-offset:2px}
+.tag{position:absolute;transform:translate(-50%,-50%);background:#14231a;color:#fff;font-size:14px;padding:2px 8px;border-radius:4px;pointer-events:none}
+#shot{margin-top:14px;padding:10px 12px;border-radius:6px;background:#e3efe5}
+#shot.bad{background:#f8dfe0}
+#msg{position:absolute;inset:0;display:grid;place-items:center;padding:20px;text-align:center}
+.note{font-size:14px;margin-top:14px}
+@media(max-width:680px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:54% 46%}aside{padding:14px 16px}h1{font-size:22px}#views{gap:5px;left:8px;bottom:8px;right:8px}button{padding:0 10px;font-size:15px}}
+</style></head><body>
+<div id="view"><div id="msg">Loading the model</div><div id="views"></div></div>
+<aside>
+<h1>Net phone mount</h1>
+<p>Drag to turn, scroll or pinch to zoom.</p>
+<label for="phone">Phone<select id="phone"></select></label>
+<label for="tilt">Tilt down <span id="tilt-v"></span><input type="range" id="tilt" min="0" max="30" value="18"></label>
+<label for="slide">Slide phone sideways <span id="slide-v"></span><input type="range" id="slide" min="0" max="25" value="13"></label>
+<label for="apart">Pull parts apart <span id="apart-v"></span><input type="range" id="apart" min="0" max="100" value="0"></label>
+<div class="checks"><label><input type="checkbox" id="net" checked>Net</label><label><input type="checkbox" id="body" checked>Phone</label><label><input type="checkbox" id="tags" checked>Names</label></div>
+<label for="high">Lens height above ground <span id="high-v"></span><input type="range" id="high" min="1" max="3" step="0.1" value="2.2"></label>
+<label for="back">Net behind the stumps <span id="back-v"></span><input type="range" id="back" min="1" max="6" step="0.1" value="3"></label>
+<p id="shot" role="status"></p>
+<p class="note">The phone's screen shows its live view. Strands look sharp here; so close to a real lens they are a soft blur. Phone sizes and lens positions are approximate, and nets are assumed to have 48 mm squares.</p>
+</aside>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script src="parts.js"></script>
+<script type="module">
+import * as T from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { STLLoader } from 'three/addons/loaders/STLLoader.js'
+
+// Millimetres, same axes as mount.py: +x right, +y up, +z towards the person behind the net
+const PIVOT = [-31, 6], GRIP = -43, BACK = 14, MESH = 48, STRAND_Y = -40.5, STRAND_X = -36, LENS_X = -60
+// short side, long side, thickness, main lens (from camera end, from upper edge)
+const PHONES = {
+  'iPhone 16': [72, 148, 7.8, 14, 16], 'iPhone 16 Pro Max': [78, 163, 8.3, 15, 16], 'iPhone SE': [67, 138, 7.3, 11, 11],
+  'iPhone 13 mini': [64, 132, 7.7, 13, 13], 'Galaxy S24 Ultra': [79, 162, 8.6, 32, 14], 'Pixel 9 Pro': [72, 153, 8.5, 30, 22],
+}
+const $ = (id) => document.getElementById(id), view = $('view')
+$('phone').innerHTML = Object.keys(PHONES).map((n) => `<option>${n}</option>`).join('')
+
+const renderer = new T.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true })
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+view.prepend(renderer.domElement)
+const scene = new T.Scene()
+scene.background = new T.Color('#c4dbe8')
+scene.add(new T.HemisphereLight('#ffffff', '#7d9078', 2.2))
+const sun = new T.DirectionalLight('#fff4e0', 2.4); sun.position.set(400, 900, 700); scene.add(sun)
+const fill = new T.DirectionalLight('#ffffff', 1.2); fill.position.set(-500, 200, -700); scene.add(fill)
+const mat = (color, o = {}) => new T.MeshStandardMaterial({ color, roughness: 0.65, ...o })
+const mesh = (g, m, parent = scene) => { const x = new T.Mesh(g, m); parent.add(x); return x }
+const block = (w, h, d, m, x, y, z, parent) => { const b = mesh(new T.BoxGeometry(w, h, d), m, parent); b.position.set(x, y, z); return b }
+
+// ---- printed parts
+const tilter = new T.Group(); tilter.position.set(0, ...PIVOT); scene.add(tilter)
+const loader = new STLLoader()
+const part = (name, color, parent) => {
+  const bytes = Uint8Array.from(atob(window.PARTS[name]), (c) => c.charCodeAt(0))
+  return mesh(loader.parse(bytes.buffer), mat(color, { flatShading: true }), parent)
+}
+const frame = part('frame', '#e8a13a', scene), cradle = part('cradle', '#a81e2b', tilter), jaw = part('jaw', '#f3f1ea', tilter)
+for (const m of [cradle, jaw]) m.geometry.translate(0, -PIVOT[0], -PIVOT[1])
+
+// ---- rubber bands: a front and back strand each side, between the hooks
+const bands = [-1, 1].flatMap((side) => [7.2, 13.4].map((z) => {
+  const b = block(6, 1, 1.2, mat('#3a6ea5'), 25 + side * 34, 0, z - PIVOT[1], tilter); return b
+}))
+
+// ---- phone, with a live picture from its lens on the screen
+const target = new T.WebGLRenderTarget(960, 540, { samples: 4 }); target.texture.colorSpace = T.SRGBColorSpace
+const lens = new T.PerspectiveCamera(39.4, 16 / 9, 3, 80000)
+const phone = new T.Group(); tilter.add(phone, lens)
+function buildPhone([s, l, t, lx, ly]) {
+  phone.clear()
+  const r = 9, h = new T.Shape()
+  h.moveTo(r, 0).lineTo(l - r, 0).quadraticCurveTo(l, 0, l, -r).lineTo(l, r - s).quadraticCurveTo(l, -s, l - r, -s).lineTo(r, -s).quadraticCurveTo(0, -s, 0, r - s).lineTo(0, -r).quadraticCurveTo(0, 0, r, 0)
+  mesh(new T.ExtrudeGeometry(h, { depth: t, bevelEnabled: false }), mat('#22262a', { roughness: 0.4 }), phone)
+  const w = Math.min(l - 8, (s - 6) * 16 / 9)
+  mesh(new T.PlaneGeometry(w, w * 9 / 16), new T.MeshBasicMaterial({ map: target.texture, toneMapped: false }), phone).position.set(l / 2, -s / 2, t + 0.3)
+  const ring = mesh(new T.CylinderGeometry(6.5, 6.5, 2, 32), mat('#0b0d10', { roughness: 0.2, metalness: 0.5 }), phone)
+  ring.rotation.x = Math.PI / 2; ring.position.set(lx, -ly, -0.8)
+}
+
+// ---- net
+const net = new T.Group(); scene.add(net)
+const twine = new T.MeshStandardMaterial({ color: '#1c3b2a', roughness: 0.9, transparent: true })
+for (let k = -7; k <= 7; k++) {
+  const a = mesh(new T.CylinderGeometry(1.4, 1.4, 720, 8), twine, net); a.position.set(STRAND_X + k * MESH, -100, -4)
+  const b = mesh(new T.CylinderGeometry(1.4, 1.4, 720, 8), twine, net); b.rotation.z = Math.PI / 2; b.position.set(STRAND_X, STRAND_Y + k * MESH, -4)
+}
+
+// ---- cricket pitch, for the lens view. Origin = middle stump base, -z = towards the bowler
+const pitch = new T.Group(); scene.add(pitch)
+const grass = mesh(new T.PlaneGeometry(160000, 160000), new T.MeshLambertMaterial({ color: '#5f9150' }), pitch); grass.rotation.x = -Math.PI / 2; grass.position.y = -8
+const strip = mesh(new T.PlaneGeometry(3050, 22600), mat('#cdb98a'), pitch); strip.rotation.x = -Math.PI / 2; strip.position.z = -10060
+const white = mat('#ffffff'), wood = mat('#ead09a')
+for (const [z, d] of [[0, -1], [-20120, 1]]) {
+  for (const x of [-95, 0, 95]) { const s = mesh(new T.CylinderGeometry(19, 19, 711, 16), wood, pitch); s.position.set(x, 355, z) }
+  block(3660, 4, 50, white, 0, 2, z + d * 1220, pitch); block(2640, 4, 50, white, 0, 2, z, pitch)
+  for (const x of [-1320, 1320]) block(50, 4, 1220, white, x, 2, z + d * 610, pitch)
+}
+const limb = (r, a, b, m) => { const p = new T.Vector3(...a), q = new T.Vector3(...b), c = mesh(new T.CapsuleGeometry(r, p.distanceTo(q), 6, 14), m, pitch); c.position.copy(p).add(q).multiplyScalar(0.5); c.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), q.sub(p).normalize()) }
+const kit = mat('#f4f4f0')
+limb(85, [-520, 90, -950], [-450, 800, -1000], kit); limb(85, [-420, 90, -1300], [-440, 800, -1100], kit)
+limb(165, [-440, 900, -1050], [-400, 1350, -1080], kit); limb(110, [-370, 1690, -1100], [-370, 1720, -1100], mat('#1f3a68'))
+limb(50, [-400, 1400, -1080], [-180, 1050, -1150], kit); block(108, 800, 45, wood, -110, 560, -1180, pitch)
+
+// ---- cameras and views
+const eye = new T.PerspectiveCamera(35, 1, 5, 90000), orbit = new OrbitControls(eye, renderer.domElement)
+orbit.enableDamping = true; orbit.minDistance = 200; orbit.maxDistance = 2500
+const VIEWS = { 'Behind the net': [240, 40, 640], 'Batter\'s side': [-260, 0, -620], 'Side': [700, -60, 20], 'Phone camera': null }
+let current = 'Behind the net'
+$('views').innerHTML = Object.keys(VIEWS).map((n) => `<button>${n}</button>`).join('')
+function go(name) {
+  current = name
+  for (const b of $('views').children) b.setAttribute('aria-pressed', b.textContent === name)
+  orbit.enabled = VIEWS[name] !== null
+  if (!VIEWS[name]) return
+  orbit.target.set(0, -100, 20)
+  const zoom = Math.max(1, 1.05 / (view.clientWidth / view.clientHeight))
+  eye.position.set(...VIEWS[name]).multiplyScalar(zoom).add(orbit.target)
+}
+$('views').onclick = (e) => { if (e.target.tagName === 'BUTTON') go(e.target.textContent) }
+const TAGS = [['Frame', frame, [96, -120, 12]], ['Cradle', cradle, [25, -4, 30]], ['Jaw', jaw, [25, -100, 32]]].map(([text, m, at]) => {
+  const el = document.createElement('div'); el.className = 'tag'; el.textContent = text; view.append(el); return { el, m, at: new T.Vector3(...at) }
+})
+
+// ---- controls
+const val = (id) => Number($(id).value)
+function inShot(x, y, z) { const p = pitch.localToWorld(new T.Vector3(x, y, z)).project(lens); return Math.abs(p.x) < 1 && Math.abs(p.y) < 1 && p.z < 1 }
+function update() {
+  const [s, l, t, lx, ly] = PHONES[$('phone').value], lift = 3 * t / 14, a = val('apart') / 100
+  const left = LENS_X - 13 - lx + val('slide'), top = GRIP - lift
+  phone.position.set(left, top - PIVOT[0], BACK - PIVOT[1] + 130 * a)
+  lens.position.set(left + lx, top - ly - PIVOT[0], BACK - PIVOT[1] - 2 + 130 * a)
+  tilter.rotation.x = -val('tilt') * Math.PI / 180
+  tilter.position.z = PIVOT[1] + 70 * a
+  jaw.position.set(0, -(s + 2 * lift - 62) - 25 * a, 70 * a)
+  const hi = -25 + 4.5, lo = GRIP - (s + 2 * lift) - 16 - 4.5 - PIVOT[0]
+  for (const b of bands) { b.scale.y = hi - lo; b.position.y = (hi + lo) / 2; b.visible = a === 0 }
+  net.visible = $('net').checked; phone.visible = $('body').checked
+  scene.updateMatrixWorld(true)
+  const eyeAt = lens.getWorldPosition(new T.Vector3())
+  pitch.position.set(eyeAt.x, eyeAt.y - 1000 * val('high'), -1000 * val('back')); pitch.updateMatrixWorld(true); lens.updateMatrixWorld(true)
+  $('tilt-v').textContent = `${val('tilt')}°`; $('slide-v').textContent = `${val('slide')} mm`; $('apart-v').textContent = `${val('apart')}%`
+  $('high-v').textContent = `${val('high').toFixed(1)} m`; $('back-v').textContent = `${val('back').toFixed(1)} m`
+  const near = inShot(-114, 0, 0) && inShot(114, 0, 0) && inShot(0, 711, 0), far = inShot(0, 0, -20120) && inShot(0, 711, -20120)
+  $('shot').className = near && far ? '' : 'bad'
+  $('shot').textContent = near && far ? 'Both sets of stumps are in shot.'
+    : !near && !far ? 'Neither set of stumps fits. Lower the phone, or hang it further back.'
+    : near ? "The bowler's stumps are out of shot. Tilt down less." : "The batter's stumps are out of shot. Tilt down more, lower the phone, or hang it further back."
+}
+$('phone').onchange = () => { buildPhone(PHONES[$('phone').value]); update() }
+for (const id of ['tilt', 'slide', 'apart', 'high', 'back', 'net', 'body']) $(id).addEventListener('input', update)
+
+const fit = new ResizeObserver(() => { renderer.setSize(view.clientWidth, view.clientHeight, false); eye.aspect = view.clientWidth / view.clientHeight; eye.updateProjectionMatrix() })
+fit.observe(view)
+function through(camera, out) { // the lens never sees the phone it is in
+  const was = phone.visible; phone.visible = false; twine.opacity = 0.45
+  renderer.setRenderTarget(out); renderer.render(scene, camera); renderer.setRenderTarget(null)
+  phone.visible = was; twine.opacity = 1
+}
+const v = new T.Vector3()
+function draw() {
+  requestAnimationFrame(draw)
+  const w = view.clientWidth, h = view.clientHeight, inside = VIEWS[current] === null
+  if (inside) {
+    const k = Math.min(w, h * 16 / 9), kh = k * 9 / 16
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h); renderer.setClearColor('#14231a'); renderer.clear()
+    renderer.setScissorTest(true); renderer.setScissor((w - k) / 2, (h - kh) / 2, k, kh); renderer.setViewport((w - k) / 2, (h - kh) / 2, k, kh)
+    through(lens, null)
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h)
+  } else {
+    orbit.update()
+    if (phone.visible) through(lens, target)
+    renderer.render(scene, eye)
+  }
+  for (const { el, m, at } of TAGS) {
+    el.hidden = inside || !$('tags').checked
+    if (el.hidden) continue
+    m.localToWorld(v.copy(at)).project(eye)
+    el.style.left = `${(v.x + 1) * w / 2}px`; el.style.top = `${(1 - v.y) * h / 2}px`
+  }
+}
+// Keep the setup if the page is republished while open
+const IDS = ['phone', 'tilt', 'slide', 'apart', 'high', 'back', 'net', 'body', 'tags']
+window.claude?.hot?.snapshot(() => ({ current, set: IDS.map((i) => [i, $(i).type === 'checkbox' ? $(i).checked : $(i).value]) }))
+function start(saved) {
+  for (const [i, x] of saved?.set ?? []) if ($(i)) $(i)[$(i).type === 'checkbox' ? 'checked' : 'value'] = x
+  buildPhone(PHONES[$('phone').value]); update(); go(saved?.current in VIEWS ? saved.current : current); $('msg').remove(); draw()
+}
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data)
+</script></body></html>
