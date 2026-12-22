@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Stick nets</title>
+<meta name="claude:search" content="A stick cricket batting game seen from a phone hung on the net behind the batter. Time your shot with arrow keys or buttons to chase a target. A real ball tracker watches every frame, draws what it sees, measures the shot and scores it on a field map. Like Stick Cricket crossed with a Hawk-Eye demo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light;--ink:#14231a;--line:#d5dcd6;--red:#a81e2b;--seen:#ffe14d}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:#dfeadf;color:var(--ink);font:500 16px/1.35 Barlow,system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:14px 16px 28px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 24px}
+h1{font-size:30px;line-height:1.05;margin:0;font-weight:600}
+h2{font-size:17px;margin:0 0 6px;font-weight:600}
+p{margin:0}
+#score{font-size:30px;font-weight:600;font-variant-numeric:tabular-nums}
+#balls{display:flex;gap:4px;flex-wrap:wrap}
+#balls i{font-style:normal;min-width:28px;height:28px;padding:0 5px;border-radius:14px;background:#fff;display:grid;place-items:center;font-size:15px}
+#balls i.w{background:var(--red);color:#fff}#balls i.b{background:var(--ink);color:#fff}
+#stage{position:relative;aspect-ratio:16/9;background:#c4dbe8;border-radius:8px;overflow:hidden}
+#stage canvas,#stage svg{position:absolute;inset:0;width:100%;height:100%}
+#stage svg{pointer-events:none}
+#stage svg *{fill:none}
+.pitch path{stroke:#fff;stroke-opacity:.75;stroke-width:2}
+.blob{stroke:var(--seen);stroke-width:3}.trail{fill:var(--seen)!important}
+#path{stroke:var(--red);stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+#land{stroke:#fff;stroke-width:3;stroke-dasharray:8 6}
+#call{position:absolute;left:12px;top:10px;background:var(--ink);color:#fff;padding:6px 12px;border-radius:6px;font-size:20px;font-weight:600;max-width:calc(100% - 24px)}
+#cover{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;text-align:center;background:#14231ac9;color:#fff;padding:16px}
+#cover strong{font-size:32px;line-height:1.05}
+#cover p{max-width:46ch}
+button,select{font:inherit;min-height:46px;border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:0 14px;cursor:pointer}
+button.go{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
+button[aria-pressed=true]{background:var(--ink);color:#fff}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#pads{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:8px;margin-top:10px}
+#pads button{min-height:60px;touch-action:manipulation;user-select:none;-webkit-user-select:none;line-height:1.2}
+small{display:block;font-size:14px;font-weight:400}
+#opts{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;align-items:center}
+#opts label{display:flex;align-items:center;gap:7px;min-height:44px}
+#opts input{width:20px;height:20px;accent-color:var(--red)}
+aside{display:grid;gap:14px}
+section{background:#fff;border-radius:8px;padding:12px}
+#mask{width:100%;display:block;border-radius:4px;background:#000;aspect-ratio:16/9}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:3px 0;text-align:right;font-weight:500}th{font-weight:400;font-size:14px}
+th:first-child,td:first-child{text-align:left}
+#note{font-size:15px;font-weight:400;margin-top:6px}
+#map{width:100%;display:block}
+#map text{font-size:4.2px;fill:#fff;text-anchor:middle}
+.foot{grid-column:1/-1;font-size:15px;font-weight:400;max-width:78ch}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);padding:10px}h1,#score{font-size:24px}#pads{grid-template-columns:repeat(3,minmax(0,1fr))}#loft{grid-column:1/-1;min-height:46px}aside{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#fieldbox{grid-column:1/-1;order:-1}#cover strong{font-size:22px}#cover p{font-size:15px}#call{font-size:16px;padding:4px 9px}}
+@media(max-width:480px){aside{grid-template-columns:minmax(0,1fr)}}
+@media(hover:none){#pads small{display:none}#pads button{min-height:56px}}
+</style></head><body><main>
+<header><h1>Stick nets</h1><span id="score">0-0</span><span id="need"></span><div id="balls" aria-label="Balls faced"></div></header>
+<div>
+  <div id="stage"><canvas id="game" width="1280" height="720"></canvas>
+    <svg viewBox="0 0 1280 720" aria-hidden="true"><g class="pitch" id="lines"></g><ellipse id="land"/><g id="trail"></g><g id="blobs"></g><polyline id="path"/></svg>
+    <div id="call" role="status" hidden></div>
+    <div id="cover"><strong id="c-title">Loading</strong><p id="c-text"></p><button class="go" id="start" hidden>Bat</button></div>
+  </div>
+  <div id="pads">
+    <button data-dir="leg">Leg side<small>Left arrow</small></button><button data-dir="straight">Straight<small>Up arrow</small></button><button data-dir="off">Off side<small>Right arrow</small></button>
+    <button id="loft" aria-pressed="false">Loft<small>Space</small></button>
+  </div>
+  <div id="opts">
+    <label><input type="checkbox" id="see" checked>Show tracker</label>
+    <label><input type="checkbox" id="nets" checked>Side nets</label>
+    <label><input type="checkbox" id="fast">Real speed</label>
+    <label>Field <select id="preset"></select></label>
+    <button id="demo" aria-pressed="false">Watch it play</button>
+  </div>
+</div>
+<aside>
+  <section><h2>What the tracker sees moving</h2><canvas id="mask" width="320" height="180"></canvas></section>
+  <section><h2>What it measured</h2>
+    <table><thead><tr><th></th><th>Phone</th><th>Actual</th></tr></thead><tbody><tr><td>Speed</td><td id="m-speed"></td><td id="a-speed"></td></tr><tr><td>Direction</td><td id="m-angle"></td><td id="a-angle"></td></tr><tr><td>Height</td><td id="m-elev"></td><td id="a-elev"></td></tr></tbody></table>
+    <p id="note">Hit a ball to compare the phone's reading with the truth.</p></section>
+  <section id="fieldbox"><h2>How it scored</h2><svg id="map" viewBox="-2 -2 104 104" role="img" aria-label="Field map, bowler at the top"></svg></section>
+</aside>
+<p class="foot">This is CricketCam's own ball tracker and fielding engine, watching this picture 60 times a second of play. It gets no help from the game: it has to find the ball in the pixels, as it will at the nets. A drawn scene is easier than a real one, with no blur, shaky netting or changing light.</p>
+</main>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<script type="module" src="./main.js"></script>
+</body></html>

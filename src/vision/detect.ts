@@ -32,7 +32,8 @@ const MAX_BLOBS = 40
 
 export class BlobDetector {
   private frames: Frame[] = []
-  private mask: Uint8Array
+  /** Pixels that moved in the last judged frame (non-zero = moving) */
+  readonly mask: Uint8Array
   private stack: Int32Array
   private seeds: Int32Array
   private threshold = 45

@@ -2,13 +2,13 @@
  * Turns frames into cricket: watches for a ball LEAVING the batter, fits its
  * flight, and says how sure it is.
  *
- *   outbound path + a delivery seen arriving -> 'shot', confident
+ *   outbound path that starts where and when a delivery ended -> 'shot', confident
  *   outbound path alone                      -> 'shot', needs confirming
  *   outbound continues the delivery's line   -> 'unplayed' (left or missed)
  */
 import { makeProjector, PITCH, type Calibration, type Pixel, type Vec3 } from './camera'
 import { BlobDetector, type BallColour, type Blob, type Frame } from './detect'
-import { BALL_RADIUS, fitFlight, MID_PITCH, type Flight, type Observation } from './flight'
+import { BALL_RADIUS, ballistic, fitFlight, MID_PITCH, type Flight, type Observation } from './flight'
 import { splitAtKinks, Tracker, type Track, type TrackPoint } from './track'
 
 export interface ShotEvent {
@@ -31,6 +31,11 @@ const MAX_WAIT = 0.6           // never hold a decision longer than this
 const COOLDOWN = 2
 const HISTORY = 1.5
 const DELIVERY_WINDOW = 0.2
+const REBOUND_WINDOW = 1.2     // a ball can still be dropping off the net this long after
+const MEET_GAP = 0.09          // seconds the ball may be hidden by the bat
+const NEAR_TIE = 0.6           // misfit per point
+const CLEAN = 1                // misfit per point of a delivery worth trusting
+const MEET_PX = 45             // at 1280 wide: how far apart the two paths may be at contact
 
 /** Radius limits for a ball anywhere from just in front of the lens to the far end. */
 export function ballRadiusRange(cal: Calibration): { min: number; max: number } {
@@ -41,6 +46,7 @@ export function ballRadiusRange(cal: Calibration): { min: number; max: number } 
 }
 
 interface Fitted { flight: Flight; points: TrackPoint[] }
+interface Candidate extends Fitted { delivery: Fitted | null; meets: boolean }
 
 const REACH_X = 1.6, REACH_FRONT = 3.4, REACH_BACK = -0.5, REACH_UP = 2.3
 
@@ -92,8 +98,9 @@ export class ShotDetector {
     this.finished = this.finished.filter((k) => t - k.points[k.points.length - 1].t < HISTORY)
     if (this.pending.length === 0 || t - this.pending[0].since < DECIDE_AFTER) return null
     // The bat's path often ends before the ball's: let rivals finish first
-    const first = Math.min(...this.pending.map((p) => p.track.points[0].t))
-    const rival = this.tracker.live.some((k) => this.startsAtBatter(k) && k.points[0].t < first + 0.25)
+    // (and if this path was the delivery, the shot starts as it ends)
+    const last = Math.min(...this.pending.map((p) => p.track.points[p.track.points.length - 1].t))
+    const rival = this.tracker.live.some((k) => this.startsAtBatter(k) && k.points[0].t < last + MEET_GAP)
     if (rival && t - this.pending[0].since < MAX_WAIT) return null
     const candidates = this.pending.map((p) => p.track)
     this.pending = []
@@ -122,40 +129,69 @@ export class ShotDetector {
   }
 
   private decide(candidates: Track[]): ShotEvent | null {
-    let best: Fitted | null = null, bestScore = -Infinity
+    let best: Candidate | null = null, bestScore = -Infinity
     for (const track of candidates) {
       const fitted = this.fitOutbound(track)
       if (!fitted) continue
-      const score = fitted.points.length - 3 * fitted.flight.rmsPx
-      if (score > bestScore) { best = fitted; bestScore = score }
+      const c = this.join(fitted)
+      if (!c) continue
+      // A ball dropping off the netting also flies cleanly, often for longer,
+      // but only the real shot starts where the delivery ended
+      const score = c.points.length - 3 * c.flight.rmsPx + (c.meets ? 100 : 0)
+      if (score > bestScore) { best = c; bestScore = score }
     }
     if (!best) return null
 
-    const delivery = this.findDelivery(best)
-    let { flight } = best
+    const { flight, delivery } = best
     if (delivery) {
-      // Contact lies between last sighting arriving and first sighting leaving
-      const lastIn = delivery.points[delivery.points.length - 1].t, firstOut = best.points[0].t
-      const refit = fitFlight(best.points.map(toObs), this.cal.camera, {
-        mean: (lastIn + firstOut) / 2, sigma: Math.max(0.004, (firstOut - lastIn) / 3.5),
-      })
-      if (refit && this.plausible(refit)) flight = refit
       const a = delivery.flight.velocity, b = flight.velocity
       const cos = (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(a[0], a[1]) * Math.hypot(b[0], b[1]))
-      if (cos > Math.cos((12 * Math.PI) / 180)) return this.event('unplayed', flight, delivery.flight, best.points)
+      if (cos > Math.cos((12 * Math.PI) / 180)) return this.event('unplayed', best)
     }
-    return this.event('shot', flight, delivery?.flight ?? null, best.points)
+    return this.event('shot', best)
   }
 
-  private event(kind: ShotEvent['kind'], f: Flight, delivery: Flight | null, points: TrackPoint[]): ShotEvent {
+  /**
+   * Pair a shot with the delivery whose path meets it at the bat. Returns null
+   * for a ball that a clean delivery proves cannot be the shot: a rebound.
+   */
+  private join(shot: Fitted): Candidate | null {
+    const project = makeProjector(this.cal.camera), scale = this.cal.camera.width / 1280
+    const firstOut = shot.points[0].t
+    let best: Candidate | null = null, bestApart = Infinity, clean = false
+    const deliveries = this.findDeliveries(shot)
+    const endOf = (f: Fitted) => f.points[f.points.length - 1].t
+    const isTrusted = (f: Fitted) => f.flight.misfit < CLEAN && f.flight.velocity[1] < -8
+    // The first clean arrival is the delivery; one much later is a rebound too
+    const arrived = Math.min(...deliveries.filter(isTrusted).map(endOf))
+    for (const delivery of deliveries) {
+      // Contact lies between last sighting arriving and first sighting leaving
+      const lastIn = endOf(delivery), trusted = isTrusted(delivery)
+      clean ||= trusted
+      if (firstOut - lastIn > DELIVERY_WINDOW || lastIn - arrived > 0.35) continue
+      const refit = fitFlight(shot.points.map(toObs), this.cal.camera, {
+        mean: (lastIn + firstOut) / 2, sigma: Math.max(0.004, (firstOut - lastIn) / 3.5),
+      })
+      const flight = refit && this.plausible(refit) ? refit : shot.flight, d = delivery.flight
+      const inAt = project(ballistic(d.contact, d.velocity, flight.contactTime - d.contactTime)), outAt = project(flight.contact)
+      const apart = Math.hypot(inAt.u - outAt.u, inAt.v - outAt.v) / scale
+      const meets = trusted && firstOut - lastIn <= MEET_GAP && apart <= MEET_PX
+      if (best && (best.meets && !meets || best.meets === meets && apart >= bestApart)) continue
+      best = { flight, points: shot.points, delivery, meets }; bestApart = apart
+    }
+    if (!best) return clean ? null : { ...shot, delivery: null, meets: false }
+    return clean && bestApart > 3 * MEET_PX ? null : best
+  }
+
+  private event(kind: ShotEvent['kind'], { flight: f, delivery, meets, points }: Candidate): ShotEvent {
     return {
       kind,
       t: f.contactTime,
       speedKmh: f.speedKmh,
       angleDeg: f.angleDeg,
       elevationDeg: f.elevationDeg,
-      deliveryKmh: delivery?.speedKmh ?? null,
-      confident: delivery !== null && points.length >= 6,
+      deliveryKmh: delivery?.flight.speedKmh ?? null,
+      confident: meets && points.length >= 5,
       path: points.map((p) => ({ u: p.u, v: p.v })),
     }
   }
@@ -197,30 +233,41 @@ export class ShotDetector {
   private looksLikeDelivery(points: TrackPoint[], asShot: Flight): boolean {
     const obs = points.map(toObs)
     const end = points[points.length - 1]
+    // From behind the batter a ball coming down the picture is nearly always
+    // arriving, and both stories can fit a short path: a near tie is a delivery
+    const straightDown = this.cal.camera.position[1] < 0 && Math.abs(asShot.angleDeg) < 15 && end.v - points[0].v > 4
     const arriving = [
-      this.inZone(end) && asShot.velocity[1] < 0 ? fitFlight(obs, this.cal.camera, { mean: end.t + 0.02, sigma: 0.03 }) : null,
+      this.inZone(end) && (straightDown || asShot.velocity[1] < 0) ? fitFlight(obs, this.cal.camera, { mean: end.t + 0.02, sigma: 0.03 }) : null,
       fitFlight(obs, this.cal.camera, { mean: points[0].t, sigma: 0.001 }, MID_PITCH),
     ]
-    return arriving.some((f) => f !== null && f.velocity[1] < -5 && f.contact[1] > -0.5 && f.misfit < asShot.misfit)
+    // Nobody hits it hard, dead straight AND steeply into the ground
+    const slack = !straightDown ? 0 : asShot.elevationDeg < -12 ? 4 * NEAR_TIE : NEAR_TIE
+    return arriving.some((f) => f !== null && f.velocity[1] < -5 && f.contact[1] > -0.5 && f.misfit < asShot.misfit + slack)
   }
 
-  /** The path that arrives at the batter just before the shot leaves. */
-  private findDelivery(shot: Fitted): Fitted | null {
+  /**
+   * Every path that arrives at the batter just before the shot leaves. The
+   * ball's shadow arrives too, so the caller picks the one that meets the shot.
+   */
+  private findDeliveries(shot: Fitted): Fitted[] {
     const start = shot.points[0].t
-    let best: Fitted | null = null
+    const found: Fitted[] = []
     for (const track of this.finished) {
       const pts = track.points.filter((p) => p.t <= start)
       if (pts.length < 5) continue
       const end = pts[pts.length - 1]
-      if (start - end.t > DELIVERY_WINDOW || !this.inZone(end)) continue
+      if (start - end.t > REBOUND_WINDOW || !this.inZone(end)) continue
+      let pick: Fitted | null = null
       for (const n of [pts.length, 12, 8, 5]) {
-        if (n > pts.length || (best && n <= best.points.length)) continue
+        if (n > pts.length) continue
         const points = pts.slice(-n)
         const flight = fitFlight(points.map(toObs), this.cal.camera, { mean: end.t + 0.01, sigma: 0.02 })
-        if (flight && this.plausible(flight) && flight.velocity[1] < -3) { best = { flight, points }; break }
+        if (flight && this.plausible(flight) && flight.velocity[1] < -3 && (!pick || flight.misfit < pick.flight.misfit)) pick = { flight, points }
+        if (pick && pick.flight.misfit < CLEAN) break
       }
+      if (pick) found.push(pick)
     }
-    return best
+    return found
   }
 }
 
