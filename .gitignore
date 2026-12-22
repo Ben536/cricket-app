@@ -23,8 +23,9 @@ dist-ssr
 *.sln
 *.sw?
 
-# Captured radar data (recordings live on the Pi / local disk, not in git)
+# Left over from the radar version (see master before the camera rebuild)
 recordings/
+tools/parity/results_*.json
 
 # SQLite databases
 *.db

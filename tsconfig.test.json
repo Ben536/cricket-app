@@ -11,7 +11,7 @@
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
     "src/**/__tests__/**/*.ts",
-    "tools/parity/*.ts"
+    "tools/*.ts"
   ],
   "exclude": []
 }

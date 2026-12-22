@@ -1,10 +1,10 @@
 {
-  "name": "CricketRadar",
-  "short_name": "CricketRadar",
-  "description": "Cricket ball tracking and analysis",
+  "name": "CricketCam",
+  "short_name": "CricketCam",
+  "description": "Cricket scoring from your phone's camera",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#1a1a2e",
   "theme_color": "#2d6a4f",
   "icons": [

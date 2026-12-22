@@ -1,5 +1,5 @@
 /**
- * CricketRadar Service Worker
+ * CricketCam Service Worker
  *
  * Offline caching for the PWA (phone at the nets, flaky or no WiFi).
  *
@@ -16,7 +16,7 @@
  *   dead network at the nets.
  */
 
-const CACHE_NAME = 'cricketradar-v2';
+const CACHE_NAME = 'cricketcam-v1';
 
 // App shell cached on install
 const STATIC_ASSETS = [
@@ -27,7 +27,14 @@ const STATIC_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await cache.addAll(STATIC_ASSETS);
+      // Written by the build (vite.config.ts). Caching every bundle now,
+      // including the tracking worker, means one visit is enough to work
+      // offline at the nets.
+      const response = await fetch('/asset-list.json');
+      if (response.ok) await cache.addAll(await response.json());
+    })
   );
   self.skipWaiting();
 });
@@ -107,8 +114,8 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept the WebSocket upgrade or dynamic API data
-  if (url.pathname.startsWith('/api/')) return;
+  // Blob URLs etc. (a clip being tested) are not ours to cache
+  if (!url.protocol.startsWith('http')) return;
 
   if (request.mode === 'navigate' || url.pathname === '/index.html') {
     event.respondWith(networkFirst(request));
