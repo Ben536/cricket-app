@@ -12,6 +12,10 @@ const { fields, shots } = JSON.parse(readFileSync('src/__tests__/golden/shots.js
   fields: Record<string, FielderConfig[]>; shots: Row[]
 }
 
+// sin/cos differ in the last digit between macOS and Linux; nothing else may
+const same = (a: unknown, b: unknown) =>
+  typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-9 : a === b
+
 it('gives the same result as before for every golden shot', () => {
   expect(shots.length).toBe(3320)
   const changed = shots.filter((row) => {
@@ -19,7 +23,7 @@ it('gives the same result as before for every golden shot', () => {
     const t = calculateTrajectory(speed, angle, elevation)
     const r = simulateDelivery(speed, angle, elevation, t.landing_x, t.landing_y, t.projected_distance, t.max_height, fields[field], boundary, difficulty, seed)
     const actual = [r.outcome, r.runs, r.is_boundary, r.is_aerial, r.fielder_involved, r.end_position.x, r.end_position.y, r.fielding_time ?? null]
-    return JSON.stringify(actual) !== JSON.stringify(expected)
+    return actual.some((v, i) => !same(v, expected[i]))
   })
   expect(changed).toEqual([])
 })
