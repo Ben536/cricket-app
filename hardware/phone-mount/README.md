@@ -39,3 +39,14 @@ side of the stumps. The netting stops a ball but moves when it does.
 
 `mount.py` is the parametric source; change `MESH` for other netting, then run
 `viewer/export_parts.py` to update the 3D viewer in `viewer/`.
+
+## Lighter versions
+
+`mount_light.py` makes two cheaper sets, in `light/`. They use the same hinge, jaw, bolts
+and bands. Neither has been printed or load-tested.
+
+- **Compact**: hooks two squares apart, 107 mm wide. Fits a standard resin printer. May
+  twist more on the net than the wide ones.
+- **Wide**: the original hook spacing with slimmer bars.
+
+The PETG/ASA settings above are for filament printers. For resin, use a tough resin.
